@@ -48,6 +48,7 @@ import org.tomos.transfer.discovery.NearbyTransferDevice
 import org.tomos.transfer.engine.AndroidTransferEngine
 import org.tomos.transfer.engine.ApprovalHandler
 import org.tomos.transfer.engine.PreparedReceiver
+import org.tomos.transfer.engine.PendingTransferStore
 import org.tomos.transfer.engine.TransferProgress
 import org.tomos.transfer.engine.TransferResult
 import org.tomos.transfer.pairing.PairingQrParser
@@ -72,6 +73,8 @@ class MainActivity : ComponentActivity() {
     private var receiverStatus by mutableStateOf("Not receiving")
     private var transferStatus by mutableStateOf("No transfer started")
     private var transferProgress by mutableStateOf<TransferProgress?>(null)
+    private var isSending by mutableStateOf(false)
+    private lateinit var pendingTransferStore: PendingTransferStore
     private var activeReceiver: PreparedReceiver? = null
     private val nearbyDevices = mutableStateListOf<NearbyTransferDevice>()
     private var selectedNearbyDevice by mutableStateOf<NearbyTransferDevice?>(null)
@@ -119,6 +122,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        pendingTransferStore = PendingTransferStore(applicationContext)
 
         transferEngine = AndroidTransferEngine(
             contentResolver = contentResolver,
@@ -227,9 +232,9 @@ class MainActivity : ComponentActivity() {
                                     ) { Text("Choose file") }
                                     Button(
                                         onClick = { sendSelectedFile() },
-                                        enabled = scannedPayload != null && selectedFile != null,
+                                        enabled = scannedPayload != null && selectedFile != null && !isSending,
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Send securely") }
+                                    ) { Text(if (isSending) "Sending…" else if (transferStatus.startsWith("Send failed:")) "Retry transfer" else "Send securely") }
                                 }
                             }
                         }
@@ -371,17 +376,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendSelectedFile() {
+        if (isSending) return
         val invitation = scannedPayload ?: return
+        val peerDeviceId = scannedDevice ?: return
         val uri = selectedFile ?: return
+        val transferId = pendingTransferStore.getOrCreate(peerDeviceId, uri.toString())
+        isSending = true
         transferStatus = "Preparing file and connecting securely…"
         transferProgress = null
         activityScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) { transferEngine.sendFile(invitation, uri) }
-            }.onSuccess { result ->
-                transferStatus = describeResult("Sent", result)
-            }.onFailure { error ->
-                transferStatus = "Send failed: ${error.message ?: "unknown error"}"
+            try {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        transferEngine.sendFile(invitation, uri, transferId)
+                    }
+                }.onSuccess { result ->
+                    pendingTransferStore.complete(peerDeviceId, uri.toString())
+                    transferStatus = describeResult("Sent", result)
+                }.onFailure { error ->
+                    transferStatus = "Send failed: ${error.message ?: "unknown error"}. Retry will reuse the same transfer ID."
+                }
+            } finally {
+                isSending = false
             }
         }
     }
