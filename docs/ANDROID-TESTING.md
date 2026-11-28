@@ -62,3 +62,15 @@ Robolectric does not reproduce hardware-backed Android Keystore, camera scanning
 Wi-Fi multicast discovery, or real socket behaviour across two phones. Those checks
 must be completed on physical Android devices. A green JVM build is not a substitute
 for the two-device transfer acceptance test.
+
+
+## Nearby-device QR binding
+
+1. Start a receiver on one Android phone and select **Find devices** on the other.
+2. Select the discovered receiver in the nearby-device list.
+3. Scan that receiver's QR code. The app must compare the invitation host and port with the selected DNS-SD record and, when advertised, compare the device ID as well.
+4. Confirm that a mismatched host, port, or advertised device ID is rejected and that **Send securely** remains disabled.
+5. Confirm that a matching QR invitation is accepted, after which the native TLS certificate pinning and Ed25519 device authentication still run during connection.
+6. Repeat with a discovery record that omits the optional device ID; matching host and port should remain compatible.
+
+Discovery metadata is an untrusted hint, not an authentication factor. The scanned QR invitation remains required when a nearby device is selected, and the direct QR-scan flow remains available without selecting a discovery record.
