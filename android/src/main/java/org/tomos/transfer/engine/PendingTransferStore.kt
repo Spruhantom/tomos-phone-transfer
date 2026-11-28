@@ -46,7 +46,7 @@ class PendingTransferStore(context: Context) {
     private fun fingerprint(peerDeviceId: String, sourceUri: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$peerDeviceId\n$sourceUri".toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { byte -> "%02x".format(byte) }
+        return digest.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
     }
 
     private companion object {
