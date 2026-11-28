@@ -74,3 +74,16 @@ for the two-device transfer acceptance test.
 6. Repeat with a discovery record that omits the optional device ID; matching host and port should remain compatible.
 
 Discovery metadata is an untrusted hint, not an authentication factor. The scanned QR invitation remains required when a nearby device is selected, and the direct QR-scan flow remains available without selecting a discovery record.
+
+
+## Outgoing retry and resume acceptance
+
+1. Select a test file and scan a receiver QR from device B on device A.
+2. Start sending, then interrupt the receiver or network before completion.
+3. Restart the receiver on device B so it issues a fresh QR invitation; keep the same device identity and source file on device A.
+4. Scan the fresh QR and choose **Retry transfer**. The sender must reuse the original transfer UUID so the receiver continues from its durable checkpoint.
+5. Confirm the final file size and SHA-256 match the source and that the pending outgoing attempt is cleared after success.
+6. Select a different source file or a different peer and confirm a new transfer ID is used.
+7. Close and reopen the Android app between the interruption and retry; the pending transfer ID must remain available in app-private preferences.
+
+The retry store persists only a digest of the peer device ID and source URI plus the transfer UUID. It must not persist the QR payload or single-use pairing token.
