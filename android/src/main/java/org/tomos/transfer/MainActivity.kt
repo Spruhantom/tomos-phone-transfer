@@ -51,6 +51,7 @@ import org.tomos.transfer.engine.PreparedReceiver
 import org.tomos.transfer.engine.TransferProgress
 import org.tomos.transfer.engine.TransferResult
 import org.tomos.transfer.pairing.PairingQrParser
+import org.tomos.transfer.pairing.NearbyInvitationMatcher
 import org.tomos.transfer.security.AndroidIdentityStore
 import org.tomos.transfer.security.AndroidTlsIdentityStore
 import java.net.Inet4Address
@@ -73,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private var transferProgress by mutableStateOf<TransferProgress?>(null)
     private var activeReceiver: PreparedReceiver? = null
     private val nearbyDevices = mutableStateListOf<NearbyTransferDevice>()
+    private var selectedNearbyDevice by mutableStateOf<NearbyTransferDevice?>(null)
     private val activityScope = MainScope()
     private var discovery: AndroidDiscovery? = null
     private lateinit var transferEngine: AndroidTransferEngine
@@ -81,8 +83,17 @@ class MainActivity : ComponentActivity() {
         val contents = result.contents ?: return@registerForActivityResult
         runCatching { PairingQrParser.parse(contents) }
             .onSuccess { invitation ->
+                val selected = selectedNearbyDevice
+                val mismatch = selected?.let { NearbyInvitationMatcher.mismatch(invitation, it) }
+                if (mismatch != null) {
+                    scannedDevice = null
+                    scannedPayload = null
+                    pairingStatus = "Nearby device verification failed: $mismatch"
+                    return@onSuccess
+                }
                 scannedDevice = invitation.deviceId
                 scannedPayload = invitation.encodedPayload
+                selectedNearbyDevice = null
                 pairingStatus = "Invitation validated for ${invitation.host}:${invitation.port}. The native engine will verify the pinned TLS certificate and device identity during connection."
             }
             .onFailure { error ->
@@ -200,7 +211,7 @@ class MainActivity : ComponentActivity() {
                                     scannedDevice?.let { Text("Paired device ID: $it", style = MaterialTheme.typography.labelSmall) }
                                     Button(onClick = {
                                         val options = ScanOptions().apply {
-                                            setPrompt("Scan a TomOS Transfer pairing QR code")
+                                            setPrompt(if (selectedNearbyDevice == null) "Scan a TomOS Transfer pairing QR code" else "Scan the QR code for ${selectedNearbyDevice?.serviceName}")
                                             setBeepEnabled(false)
                                             setOrientationLocked(false)
                                             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -254,7 +265,27 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (nearbyDevices.isEmpty()) Text("No devices discovered yet.")
                                     nearbyDevices.forEach { device ->
-                                        Text("${device.serviceName} — ${device.host}:${device.port}")
+                                        OutlinedButton(
+                                            onClick = {
+                                                selectedNearbyDevice = device
+                                                scannedDevice = null
+                                                scannedPayload = null
+                                                pairingStatus = "Selected ${device.serviceName} at ${device.host}:${device.port}. Scan its QR code to verify the invitation before sending."
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (selectedNearbyDevice?.serviceName == device.serviceName) {
+                                                    "Selected: ${device.serviceName} — ${device.host}:${device.port}"
+                                                } else {
+                                                    "${device.serviceName} — ${device.host}:${device.port}"
+                                                }
+                                            )
+                                        }
+                                    }
+                                    selectedNearbyDevice?.let { selected ->
+                                        Text("QR verification is required for ${selected.serviceName}; discovery data alone cannot authorise a transfer.",
+                                            style = MaterialTheme.typography.bodySmall)
                                     }
                                     Text("Discovery records are hints only. A QR invitation is required to establish trust.",
                                         style = MaterialTheme.typography.bodySmall)
