@@ -70,10 +70,14 @@ generates Kotlin bindings using the workspace-local UniFFI bindgen executable.
 
 ## Current boundaries
 
-- The Rust bridge and receive/send APIs are implemented, but the Compose UI has
-  not yet been wired to those APIs.
-- Android listener lifecycle, QR rendering for the local receiver, content-URI
-  staging, approval prompts, progress UI, and resume controls remain to be
-  connected.
-- Android-to-Android and Android-to-Linux physical-device tests remain
-  outstanding.
+- The Compose UI is wired to the native send/receive APIs, including receiver QR
+  rendering, content-URI staging, peer/file approval prompts, and progress UI.
+- Outgoing retries reuse a persisted transfer UUID for the same peer identity and
+  source URI. A fresh QR invitation from the same receiver can therefore resume
+  the existing checkpointed transfer after a receiver restart.
+- Android-to-Android and Android-to-Linux physical-device tests remain outstanding.
+
+
+## Outgoing retry identity
+
+The Android app stores one pending outgoing attempt in app-private preferences. Its lookup key is a SHA-256 digest of the stable peer device ID and selected content URI; the raw QR payload and its single-use token are not stored. If a send is interrupted, tapping **Retry transfer** reuses the same transfer UUID. If the receiver restarted, scan its newly generated QR code first; as long as it is the same device and the same source URI is selected, the sender resumes with the original transfer ID. A successful send clears the pending attempt. Selecting another peer or file creates a new ID.
