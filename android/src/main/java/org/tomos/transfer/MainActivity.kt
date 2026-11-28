@@ -132,13 +132,18 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        discovery = AndroidDiscovery(applicationContext) { device ->
-            runOnUiThread {
-                if (nearbyDevices.none { it.serviceName == device.serviceName && it.host == device.host }) {
-                    nearbyDevices.add(device)
+        discovery = AndroidDiscovery(
+            context = applicationContext,
+            onDevice = { device ->
+                runOnUiThread {
+                    val existing = nearbyDevices.indexOfFirst { it.serviceName == device.serviceName }
+                    if (existing >= 0) nearbyDevices[existing] = device else nearbyDevices.add(device)
                 }
+            },
+            onDeviceLost = { serviceName ->
+                runOnUiThread { nearbyDevices.removeAll { it.serviceName == serviceName } }
             }
-        }
+        )
 
         setContent {
             MaterialTheme {
@@ -290,7 +295,15 @@ class MainActivity : ComponentActivity() {
             }.onSuccess { (receiver, bitmap) ->
                 activeReceiver = receiver
                 receiverQr = bitmap
-                receiverStatus = "Waiting for one authenticated incoming transfer on port ${receiver.port}"
+                val advertised = runCatching {
+                    discovery?.startAdvertising(receiver.port.toInt())
+                    discovery?.start()
+                }.isSuccess
+                receiverStatus = if (advertised) {
+                    "Waiting for one authenticated incoming transfer on port ${receiver.port}; nearby discovery is active"
+                } else {
+                    "Waiting for one authenticated incoming transfer on port ${receiver.port}; QR pairing remains available"
+                }
                 activityScope.launch {
                     runCatching {
                         withContext(Dispatchers.IO) { transferEngine.receiveOnce(receiver) }
@@ -304,6 +317,7 @@ class MainActivity : ComponentActivity() {
                     if (activeReceiver === receiver) {
                         activeReceiver = null
                         receiverQr = null
+                        discovery?.stopAdvertising()
                         withContext(Dispatchers.IO) { receiver.close() }
                     }
                 }
@@ -317,6 +331,7 @@ class MainActivity : ComponentActivity() {
         val receiver = activeReceiver ?: return
         activeReceiver = null
         receiverQr = null
+        discovery?.stopAdvertising()
         receiverStatus = "Closing receiver…"
         activityScope.launch(Dispatchers.IO) {
             runCatching { receiver.close() }
@@ -388,7 +403,7 @@ class MainActivity : ComponentActivity() {
             (result.path?.let { "\nSaved at: $it" } ?: "")
 
     override fun onDestroy() {
-        discovery?.stop()
+        discovery?.close()
         discovery = null
         val receiver = activeReceiver
         activeReceiver = null
