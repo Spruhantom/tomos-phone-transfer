@@ -6,7 +6,7 @@ concurrency:
 
 on:
   push:
-    branches: ["phase2/**", "phase3/**"]
+    branches: ["main", "phase1/**", "phase2/**", "phase3/**", "phase4/**", "test/**"]
   pull_request:
     paths:
       - "android/**"
@@ -17,6 +17,8 @@ on:
       - "*.gradle.kts"
       - "settings.gradle.kts"
       - ".github/workflows/android.yml"
+      - "docs/**"
+  workflow_dispatch:
 
 jobs:
   android:
@@ -41,8 +43,7 @@ jobs:
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Install native build tools
-        run: |
-          cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --locked
       - name: Build Rust libraries and generate Kotlin bindings
         run: bash scripts/build-android-native.sh
       - name: Upload native bridge outputs
@@ -53,5 +54,17 @@ jobs:
             android/src/main/java
             android/src/main/jniLibs
           if-no-files-found: error
+      - name: Run JVM and Robolectric tests (no emulator)
+        run: gradle :android:testDebugUnitTest
+      - name: Compile on-device instrumentation tests
+        run: gradle :android:assembleDebugAndroidTest
+      - name: Run Android lint
+        run: gradle :android:lintDebug
       - name: Assemble debug application
         run: gradle :android:assembleDebug
+      - name: Upload debug APK for physical-device testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: tomos-transfer-debug-apk
+          path: android/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
