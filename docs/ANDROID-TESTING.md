@@ -35,6 +35,8 @@ Open TomOS Transfer and verify the following, recording the phone model and Andr
 - Close and reopen the app; the same device identity is restored.
 - Create a receive QR code and confirm the receiver advertises a `_tomos-transfer._tcp` DNS-SD service.
 - Find devices on the second phone and confirm the advertised host/port matches the active receiver.
+- Stop discovery and confirm the nearby-device list clears; start discovery again and confirm only currently available devices appear.
+- Close the receiver app or disconnect its network and confirm the lost device disappears from the nearby-device list.
 - Stop the receiver and confirm its DNS-SD advertisement disappears.
 - Create a new receiver and confirm a fresh advertisement appears.
 - Scan the receive QR code from the second device.
