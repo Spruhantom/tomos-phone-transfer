@@ -327,7 +327,7 @@ class MainActivity : ComponentActivity() {
                 activeReceiver = receiver
                 receiverQr = bitmap
                 val advertised = runCatching {
-                    discovery?.startAdvertising(receiver.port.toInt())
+                    discovery?.startAdvertising(receiver.port.toInt(), PairingQrParser.parse(receiver.pairingPayload).deviceId)
                     discovery?.start()
                 }.isSuccess
                 receiverStatus = if (advertised) {
