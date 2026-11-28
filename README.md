@@ -72,10 +72,6 @@ GitHub Actions validates the Rust workspace and builds the Android debug applica
 - mDNS discovery is LAN-only; there is no internet discovery, NAT traversal or relay.
 - USB transport is not implemented.
 - Android SMS, call history and application-data migration depend on Android permissions and OS restrictions.
-- mDNS is LAN-only; there is no internet discovery, NAT traversal or relay.
-- USB transport is planned separately.
-- Android SMS, call history and application-data migration depend on Android permissions and OS restrictions.
-
 ## License
 
 License to be selected before the first public release.
