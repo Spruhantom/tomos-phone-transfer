@@ -3,10 +3,6 @@ package org.tomos.transfer.discovery
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.os.Build
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 
 data class NearbyTransferDevice(
     val serviceName: String,
@@ -23,10 +19,8 @@ data class NearbyTransferDevice(
  */
 class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDevice) -> Unit) {
     private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private val executor: Executor = Executors.newSingleThreadExecutor()
     @Volatile private var discoveryListener: NsdManager.DiscoveryListener? = null
     @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
-    private val serviceInfoCallbacks = ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
 
     @Synchronized
     fun start() {
@@ -46,11 +40,7 @@ class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDe
                 if (serviceInfo.serviceType.trimEnd('.') != SERVICE_TYPE.trimEnd('.')) return
                 resolve(serviceInfo)
             }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                serviceInfoCallbacks.remove(serviceInfo.serviceName)?.let { callback ->
-                    runCatching { manager.unregisterServiceInfoCallback(callback) }
-                }
-            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
         }
         discoveryListener = discovery
         try {
@@ -101,46 +91,23 @@ class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDe
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun resolve(info: NsdServiceInfo) {
-        if (Build.VERSION.SDK_INT >= 34) {
-            val key = info.serviceName
-            val callback = object : NsdManager.ServiceInfoCallback {
-                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    serviceInfoCallbacks.remove(key, this)
-                }
-                override fun onServiceUpdated(serviceInfo: NsdServiceInfo) = publish(serviceInfo)
-                override fun onServiceLost() {
-                    serviceInfoCallbacks.remove(key, this)
-                    runCatching { manager.unregisterServiceInfoCallback(this) }
-                }
-                override fun onServiceInfoCallbackUnregistered() {
-                    serviceInfoCallbacks.remove(key, this)
-                }
-            }
-            if (serviceInfoCallbacks.putIfAbsent(key, callback) == null) {
-                try {
-                    manager.registerServiceInfoCallback(info, executor, callback)
-                } catch (failure: RuntimeException) {
-                    serviceInfoCallbacks.remove(key, callback)
-                }
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            manager.resolveService(info, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-                override fun onServiceResolved(serviceInfo: NsdServiceInfo) = publish(serviceInfo)
-            })
-        }
+        // The callback-based resolver's unregister API requires an Android
+        // T Extension SDK level that is not guaranteed by our minSdk/device
+        // matrix. Use the stable resolver on all supported Android versions.
+        manager.resolveService(info, object : NsdManager.ResolveListener {
+            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+            override fun onServiceResolved(serviceInfo: NsdServiceInfo) = publish(serviceInfo)
+        })
     }
 
+    @Suppress("DEPRECATION")
     private fun publish(info: NsdServiceInfo) {
-        val host = if (Build.VERSION.SDK_INT >= 34) {
-            info.hostAddresses.firstOrNull()?.hostAddress
-        } else {
-            @Suppress("DEPRECATION")
-            info.host?.hostAddress
-        } ?: return
-        val deviceId = runCatching { info.attributes["device_id"]?.toString(Charsets.UTF_8) }.getOrNull()
+        val host = info.host?.hostAddress ?: return
+        val deviceId = runCatching {
+            info.attributes["device_id"]?.toString(Charsets.UTF_8)
+        }.getOrNull()
         onDevice(NearbyTransferDevice(info.serviceName, host, info.port, deviceId))
     }
 
@@ -158,16 +125,11 @@ class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDe
             runCatching { manager.stopServiceDiscovery(listener) }
         }
         discoveryListener = null
-        serviceInfoCallbacks.values.toList().forEach { callback ->
-            runCatching { manager.unregisterServiceInfoCallback(callback) }
-        }
-        serviceInfoCallbacks.clear()
     }
 
     fun close() {
         stop()
         stopAdvertising()
-        (executor as? java.util.concurrent.ExecutorService)?.shutdownNow()
     }
 
     companion object {
