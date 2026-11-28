@@ -17,10 +17,16 @@ data class NearbyTransferDevice(
  * Discovery records are untrusted hints. A QR invitation and the Rust
  * certificate-pinning/Ed25519 authentication flow remain mandatory.
  */
-class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDevice) -> Unit) {
+class AndroidDiscovery(
+    context: Context,
+    private val onDevice: (NearbyTransferDevice) -> Unit,
+    private val onDeviceLost: (String) -> Unit = {}
+) {
     private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     @Volatile private var discoveryListener: NsdManager.DiscoveryListener? = null
     @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
+    private val resolvingServices = mutableSetOf<String>()
+    private val resolvedDevices = mutableMapOf<String, NearbyTransferDevice>()
 
     @Synchronized
     fun start() {
@@ -40,7 +46,14 @@ class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDe
                 if (serviceInfo.serviceType.trimEnd('.') != SERVICE_TYPE.trimEnd('.')) return
                 resolve(serviceInfo)
             }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                val name = serviceInfo.serviceName
+                synchronized(this@AndroidDiscovery) {
+                    resolvingServices.remove(name)
+                    resolvedDevices.remove(name)
+                }
+                onDeviceLost(name)
+            }
         }
         discoveryListener = discovery
         try {
@@ -93,22 +106,46 @@ class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDe
 
     @Suppress("DEPRECATION")
     private fun resolve(info: NsdServiceInfo) {
-        // The callback-based resolver's unregister API requires an Android
-        // T Extension SDK level that is not guaranteed by our minSdk/device
-        // matrix. Use the stable resolver on all supported Android versions.
-        manager.resolveService(info, object : NsdManager.ResolveListener {
-            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-            override fun onServiceResolved(serviceInfo: NsdServiceInfo) = publish(serviceInfo)
-        })
+        val name = info.serviceName
+        synchronized(this) {
+            if (discoveryListener == null || !resolvingServices.add(name)) return
+        }
+        // Use the stable resolver on all supported Android versions. The
+        // callback-based resolver's unregister API requires newer extensions.
+        try {
+            manager.resolveService(info, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    synchronized(this@AndroidDiscovery) { resolvingServices.remove(name) }
+                }
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    val device = createDevice(serviceInfo) ?: run {
+                        synchronized(this@AndroidDiscovery) { resolvingServices.remove(name) }
+                        return
+                    }
+                    val publish = synchronized(this@AndroidDiscovery) {
+                        resolvingServices.remove(name)
+                        if (discoveryListener != null) {
+                            resolvedDevices[name] = device
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (publish) onDevice(device)
+                }
+            })
+        } catch (failure: RuntimeException) {
+            synchronized(this) { resolvingServices.remove(name) }
+        }
     }
 
     @Suppress("DEPRECATION")
-    private fun publish(info: NsdServiceInfo) {
-        val host = info.host?.hostAddress ?: return
+    private fun createDevice(info: NsdServiceInfo): NearbyTransferDevice? {
+        val host = info.host?.hostAddress ?: return null
         val deviceId = runCatching {
             info.attributes["device_id"]?.toString(Charsets.UTF_8)
         }.getOrNull()
-        onDevice(NearbyTransferDevice(info.serviceName, host, info.port, deviceId))
+        return NearbyTransferDevice(info.serviceName, host, info.port, deviceId)
     }
 
     @Synchronized
@@ -119,12 +156,18 @@ class AndroidDiscovery(context: Context, private val onDevice: (NearbyTransferDe
         registrationListener = null
     }
 
-    @Synchronized
     fun stop() {
-        discoveryListener?.let { listener ->
-            runCatching { manager.stopServiceDiscovery(listener) }
+        val lostNames: List<String>
+        synchronized(this) {
+            discoveryListener?.let { listener ->
+                runCatching { manager.stopServiceDiscovery(listener) }
+            }
+            discoveryListener = null
+            resolvingServices.clear()
+            lostNames = resolvedDevices.keys.toList()
+            resolvedDevices.clear()
         }
-        discoveryListener = null
+        lostNames.forEach(onDeviceLost)
     }
 
     fun close() {
