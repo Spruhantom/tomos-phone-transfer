@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                         qrScanner.launch(options)
                                     }, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Scan receiver QR code")
+                                        Text(if (selectedNearbyDevice == null) "Scan receiver QR code" else "Verify selected device QR")
                                     }
                                     Text(selectedFileName ?: "No file selected")
                                     OutlinedButton(
