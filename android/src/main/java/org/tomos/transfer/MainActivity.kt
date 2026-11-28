@@ -132,13 +132,18 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        discovery = AndroidDiscovery(applicationContext) { device ->
-            runOnUiThread {
-                if (nearbyDevices.none { it.serviceName == device.serviceName && it.host == device.host }) {
-                    nearbyDevices.add(device)
+        discovery = AndroidDiscovery(
+            context = applicationContext,
+            onDevice = { device ->
+                runOnUiThread {
+                    val existing = nearbyDevices.indexOfFirst { it.serviceName == device.serviceName }
+                    if (existing >= 0) nearbyDevices[existing] = device else nearbyDevices.add(device)
                 }
+            },
+            onDeviceLost = { serviceName ->
+                runOnUiThread { nearbyDevices.removeAll { it.serviceName == serviceName } }
             }
-        }
+        )
 
         setContent {
             MaterialTheme {
