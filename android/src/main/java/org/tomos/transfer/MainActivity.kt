@@ -48,9 +48,11 @@ import org.tomos.transfer.discovery.NearbyTransferDevice
 import org.tomos.transfer.engine.AndroidTransferEngine
 import org.tomos.transfer.engine.ApprovalHandler
 import org.tomos.transfer.engine.PreparedReceiver
+import org.tomos.transfer.engine.PendingTransferStore
 import org.tomos.transfer.engine.TransferProgress
 import org.tomos.transfer.engine.TransferResult
 import org.tomos.transfer.pairing.PairingQrParser
+import org.tomos.transfer.pairing.NearbyInvitationMatcher
 import org.tomos.transfer.security.AndroidIdentityStore
 import org.tomos.transfer.security.AndroidTlsIdentityStore
 import java.net.Inet4Address
@@ -71,8 +73,11 @@ class MainActivity : ComponentActivity() {
     private var receiverStatus by mutableStateOf("Not receiving")
     private var transferStatus by mutableStateOf("No transfer started")
     private var transferProgress by mutableStateOf<TransferProgress?>(null)
+    private var isSending by mutableStateOf(false)
+    private lateinit var pendingTransferStore: PendingTransferStore
     private var activeReceiver: PreparedReceiver? = null
     private val nearbyDevices = mutableStateListOf<NearbyTransferDevice>()
+    private var selectedNearbyDevice by mutableStateOf<NearbyTransferDevice?>(null)
     private val activityScope = MainScope()
     private var discovery: AndroidDiscovery? = null
     private lateinit var transferEngine: AndroidTransferEngine
@@ -81,8 +86,17 @@ class MainActivity : ComponentActivity() {
         val contents = result.contents ?: return@registerForActivityResult
         runCatching { PairingQrParser.parse(contents) }
             .onSuccess { invitation ->
+                val selected = selectedNearbyDevice
+                val mismatch = selected?.let { NearbyInvitationMatcher.mismatch(invitation, it) }
+                if (mismatch != null) {
+                    scannedDevice = null
+                    scannedPayload = null
+                    pairingStatus = "Nearby device verification failed: $mismatch"
+                    return@onSuccess
+                }
                 scannedDevice = invitation.deviceId
                 scannedPayload = invitation.encodedPayload
+                selectedNearbyDevice = null
                 pairingStatus = "Invitation validated for ${invitation.host}:${invitation.port}. The native engine will verify the pinned TLS certificate and device identity during connection."
             }
             .onFailure { error ->
@@ -108,6 +122,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        pendingTransferStore = PendingTransferStore(applicationContext)
 
         transferEngine = AndroidTransferEngine(
             contentResolver = contentResolver,
@@ -200,14 +216,14 @@ class MainActivity : ComponentActivity() {
                                     scannedDevice?.let { Text("Paired device ID: $it", style = MaterialTheme.typography.labelSmall) }
                                     Button(onClick = {
                                         val options = ScanOptions().apply {
-                                            setPrompt("Scan a TomOS Transfer pairing QR code")
+                                            setPrompt(if (selectedNearbyDevice == null) "Scan a TomOS Transfer pairing QR code" else "Scan the QR code for ${selectedNearbyDevice?.serviceName}")
                                             setBeepEnabled(false)
                                             setOrientationLocked(false)
                                             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                                         }
                                         qrScanner.launch(options)
                                     }, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Scan receiver QR code")
+                                        Text(if (selectedNearbyDevice == null) "Scan receiver QR code" else "Verify selected device QR")
                                     }
                                     Text(selectedFileName ?: "No file selected")
                                     OutlinedButton(
@@ -216,9 +232,9 @@ class MainActivity : ComponentActivity() {
                                     ) { Text("Choose file") }
                                     Button(
                                         onClick = { sendSelectedFile() },
-                                        enabled = scannedPayload != null && selectedFile != null,
+                                        enabled = scannedPayload != null && selectedFile != null && !isSending,
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Send securely") }
+                                    ) { Text(if (isSending) "Sending…" else if (transferStatus.startsWith("Send failed:")) "Retry transfer" else "Send securely") }
                                 }
                             }
                         }
@@ -254,7 +270,27 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (nearbyDevices.isEmpty()) Text("No devices discovered yet.")
                                     nearbyDevices.forEach { device ->
-                                        Text("${device.serviceName} — ${device.host}:${device.port}")
+                                        OutlinedButton(
+                                            onClick = {
+                                                selectedNearbyDevice = device
+                                                scannedDevice = null
+                                                scannedPayload = null
+                                                pairingStatus = "Selected ${device.serviceName} at ${device.host}:${device.port}. Scan its QR code to verify the invitation before sending."
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (selectedNearbyDevice?.serviceName == device.serviceName) {
+                                                    "Selected: ${device.serviceName} — ${device.host}:${device.port}"
+                                                } else {
+                                                    "${device.serviceName} — ${device.host}:${device.port}"
+                                                }
+                                            )
+                                        }
+                                    }
+                                    selectedNearbyDevice?.let { selected ->
+                                        Text("QR verification is required for ${selected.serviceName}; discovery data alone cannot authorise a transfer.",
+                                            style = MaterialTheme.typography.bodySmall)
                                     }
                                     Text("Discovery records are hints only. A QR invitation is required to establish trust.",
                                         style = MaterialTheme.typography.bodySmall)
@@ -296,7 +332,7 @@ class MainActivity : ComponentActivity() {
                 activeReceiver = receiver
                 receiverQr = bitmap
                 val advertised = runCatching {
-                    discovery?.startAdvertising(receiver.port.toInt())
+                    discovery?.startAdvertising(receiver.port.toInt(), PairingQrParser.parse(receiver.pairingPayload).deviceId)
                     discovery?.start()
                 }.isSuccess
                 receiverStatus = if (advertised) {
@@ -340,17 +376,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendSelectedFile() {
+        if (isSending) return
         val invitation = scannedPayload ?: return
+        val peerDeviceId = scannedDevice ?: return
         val uri = selectedFile ?: return
+        val transferId = pendingTransferStore.getOrCreate(peerDeviceId, uri.toString())
+        isSending = true
         transferStatus = "Preparing file and connecting securely…"
         transferProgress = null
         activityScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) { transferEngine.sendFile(invitation, uri) }
-            }.onSuccess { result ->
-                transferStatus = describeResult("Sent", result)
-            }.onFailure { error ->
-                transferStatus = "Send failed: ${error.message ?: "unknown error"}"
+            try {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        transferEngine.sendFile(invitation, uri, transferId)
+                    }
+                }.onSuccess { result ->
+                    pendingTransferStore.complete(peerDeviceId, uri.toString())
+                    transferStatus = describeResult("Sent", result)
+                }.onFailure { error ->
+                    transferStatus = "Send failed: ${error.message ?: "unknown error"}. Retry will reuse the same transfer ID."
+                }
+            } finally {
+                isSending = false
             }
         }
     }
