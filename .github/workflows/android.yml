@@ -6,7 +6,7 @@ concurrency:
 
 on:
   push:
-    branches: ["main", "phase1/**", "phase2/**", "phase3/**", "phase4/**", "test/**"]
+    branches: ["main", "phase1/**", "phase2/**", "phase3/**", "phase4/**", "phase5/**", "test/**"]
   pull_request:
     paths:
       - "android/**"
