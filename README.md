@@ -17,9 +17,9 @@ Implemented on `phase1/core-transfer-engine`:
 - Resumable transfers with durable chunk checkpoints and crash recovery.
 - Rust formatting, compilation and workspace tests pass in GitHub Actions.
 
-### Phase 2 — Android foundation
+### Android application and platform integration
 
-In progress on `phase2/android-foundation`:
+Implemented across the Android foundation and native-engine integration phases:
 - Native Kotlin/Jetpack Compose application.
 - Android Keystore AES-256-GCM protection for the Ed25519 identity seed.
 - Encrypted identity record in app-private, no-backup storage.
@@ -28,7 +28,7 @@ In progress on `phase2/android-foundation`:
 - System document picker for selecting files.
 - Android Gradle build workflow.
 
-The Android UI now supports selecting a file, scanning a pairing QR, and discovering LAN advertisements. These are interaction-layer features only: the native Rust bridge, authenticated socket connection, actual send/receive operations, and progress/resume controls are not connected yet.
+The Android app now connects to the shared Rust engine for authenticated send and receive operations, receiver QR generation, peer/file approval, progress reporting, and resumable receiving. Nearby discovery can be bound to a scanned QR invitation; discovery metadata alone never authorises a transfer.
 
 ## Security model
 
@@ -67,10 +67,11 @@ GitHub Actions validates the Rust workspace and builds the Android debug applica
 
 ## Current limitations
 
-- JNI/UniFFI bridge to the Rust engine is not yet implemented.
-- QR scanning, discovery and file selection do not yet initiate transfers.
-- Android listener lifecycle, incoming approvals, progress and resume UI remain to do.
-- Linux UI and Secret Service adapter are not yet implemented.
+- Android-to-Android and Android-to-Linux physical-device acceptance testing remains outstanding.
+- The Linux client is currently a command-line interface; a graphical Linux front end is not yet implemented.
+- mDNS discovery is LAN-only; there is no internet discovery, NAT traversal or relay.
+- USB transport is not implemented.
+- Android SMS, call history and application-data migration depend on Android permissions and OS restrictions.
 - mDNS is LAN-only; there is no internet discovery, NAT traversal or relay.
 - USB transport is planned separately.
 - Android SMS, call history and application-data migration depend on Android permissions and OS restrictions.
@@ -82,7 +83,7 @@ License to be selected before the first public release.
 
 ## Native engine bridge (Phase 3)
 
-Android and Linux are being connected to the same Rust transfer engine through UniFFI. The Rust crate is built as both an `rlib` and `cdylib`; the platform application owns secure persistence and passes the Ed25519 seed to an opaque Rust identity handle only when restoring the session.
+Android and Linux use the same Rust transfer engine through UniFFI. The Rust crate is built as both an `rlib` and `cdylib`; the platform application owns secure persistence and passes the Ed25519 seed to an opaque Rust identity handle only when restoring the session.
 
 The first exported operations cover identity restoration, public identity retrieval, challenge proofs, pairing QR payload generation, and scanned invitation validation. The QR certificate fingerprint is checked in Rust. A valid invitation is not by itself an authenticated session: the TLS 1.3 certificate pin and mutual Ed25519 challenge-response handshake must still complete before a transfer.
 
@@ -97,7 +98,7 @@ gradle :android:assembleDebug
 
 The script builds Android ABI libraries for arm64-v8a, armeabi-v7a, and x86_64 under `android/src/main/jniLibs`, then generates Kotlin bindings into the Android source tree.
 
-**Integration status:** the exported native identity and pairing surface is under development. The Android UI is not yet wired to the native listener, authenticated TLS transfer session, receive approval, progress callbacks, or resume controls. Linux secure-storage and UI adapters are also outstanding. Do not treat the current Android UI as a working file-transfer client yet.
+**Integration status:** Android now uses the exported identity, pairing, authenticated TLS transfer, receive approval, progress, and resumable receive/send APIs. The Android debug APK is built and uploaded by CI. Physical-device testing is still required before treating the Android release as production-ready.
 
 
 ## Linux client
@@ -128,3 +129,8 @@ The Linux receiver prompts separately to trust the peer and accept the offered f
 The UniFFI surface now also includes opaque long-lived Ed25519 and TLS identity handles, TLS certificate/private-key export specifically for platform secure storage, a receiver factory that binds its socket before returning the matching QR payload, and an approved one-shot resumable receive operation with peer/file approval and progress callbacks. The Android TLS store encrypts the certificate/private-key record with the same non-exportable Android Keystore wrapping key as the device identity.
 
 The sender bridge accepts a stable transfer UUID so a retry can resume against a receiver's checkpoint. The receiving side consumes each QR token once; after an interrupted session, the receiver must issue a fresh QR while retaining the resume state directory.
+
+
+## Android retry and resume behaviour
+
+Outgoing attempts retain a stable transfer UUID in app-private preferences, keyed by the receiving device identity and selected source URI. Retrying the same file to the same device reuses that UUID, including after the receiver restarts and issues a fresh QR invitation. A different peer or source file starts a new attempt; a successful transfer clears the pending attempt. The QR token itself is never persisted by this retry store.
