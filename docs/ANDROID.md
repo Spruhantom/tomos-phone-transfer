@@ -95,6 +95,9 @@ renders `TransferSession.state` and answers approval prompts.
 - A low-importance notification shows the active transfer. Its tap opens the app.
   Android 13 and later need the `POST_NOTIFICATIONS` permission to show it; the
   service still runs if the user denies it.
+- A partial wake lock (`WAKE_LOCK` permission) keeps the CPU awake while a send
+  or receive runs, so a locked screen does not pause the transfer. It is released
+  as soon as no work remains and in `onDestroy`.
 - The service stops itself and removes the notification when no receiver and no
   send are active.
 - Approval prompts still need the visible app. If the screen is locked, the

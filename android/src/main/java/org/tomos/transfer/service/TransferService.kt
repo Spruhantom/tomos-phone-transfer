@@ -46,6 +46,7 @@ class TransferService : Service() {
     private lateinit var engine: AndroidTransferEngine
     private lateinit var pendingTransferStore: PendingTransferStore
     private var receiver: PreparedReceiver? = null
+    private lateinit var wakeLock: TransferWakeLock
     private var discovery: AndroidDiscovery? = null
     private var lastNotificationUpdate = 0L
     private var activeFileIndex = 0
@@ -55,6 +56,7 @@ class TransferService : Service() {
         super.onCreate()
         createChannel()
         pendingTransferStore = PendingTransferStore(applicationContext)
+        wakeLock = TransferWakeLock(applicationContext)
         engine = AndroidTransferEngine(
             contentResolver = contentResolver,
             identityStore = AndroidIdentityStore(applicationContext),
@@ -96,6 +98,7 @@ class TransferService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        wakeLock.release()
         runCatching { receiver?.close() }
         receiver = null
         discovery?.close()
@@ -118,6 +121,7 @@ class TransferService : Service() {
                 receiverPort = null
             )
         }
+        wakeLock.acquire()
         scope.launch {
             runCatching {
                 val host = findAdvertisedIpv4Address()
@@ -205,6 +209,7 @@ class TransferService : Service() {
                 transferStatus = "Preparing ${uris.size} file(s) and connecting securely…"
             )
         }
+        wakeLock.acquire()
         updateNotification("Sending ${uris.size} file(s)…")
         scope.launch {
             runCatching { engine.sendFiles(invitation, uris, transferIds) }
@@ -303,6 +308,7 @@ class TransferService : Service() {
 
     private fun finishIfIdle() {
         if (receiver != null || TransferSession.state.value.isSending) return
+        wakeLock.release()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
