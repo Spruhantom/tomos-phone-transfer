@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private val nearbyDevices = mutableStateListOf<NearbyTransferDevice>()
     private var selectedNearbyDevice by mutableStateOf<NearbyTransferDevice?>(null)
     private val activityScope = MainScope()
+    private val receivedFileActions by lazy { ReceivedFileActions.forContext(this) }
     private var discovery: AndroidDiscovery? = null
     private lateinit var transferEngine: AndroidTransferEngine
 
@@ -417,7 +418,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openReceivedFile(path: String) {
-        runCatching { startActivity(ReceivedFileActions.openIntent(this, path)) }
+        runCatching { startActivity(receivedFileActions.openIntent(path)) }
             .onFailure { error ->
                 transferStatus = if (error is ActivityNotFoundException) {
                     "No app can open this file type. Use Share file instead."
@@ -429,7 +430,7 @@ class MainActivity : ComponentActivity() {
 
     private fun shareReceivedFile(path: String) {
         runCatching {
-            val share = Intent.createChooser(ReceivedFileActions.shareIntent(this, path), "Share received file")
+            val share = Intent.createChooser(receivedFileActions.shareIntent(path), "Share received file")
             startActivity(share)
         }.onFailure { error ->
             transferStatus = "Could not share the received file: ${error.message ?: "unknown error"}"
