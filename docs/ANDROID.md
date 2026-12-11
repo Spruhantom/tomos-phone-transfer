@@ -48,6 +48,8 @@ directory; the sender retries using the same transfer UUID.
 
 - QR scanner reads TomOS Transfer pairing invitations.
 - Android NSD browses for _tomos-transfer._tcp devices on the local network.
+- Transfers run in a foreground service, so they continue while the app is in
+  the background or the screen is locked.
 - The system photo picker selects photos and videos without storage
   permissions; more than one item can be selected per transfer.
 - The system document picker selects other files; it also accepts several files.
@@ -81,6 +83,25 @@ generates Kotlin bindings using the workspace-local UniFFI bindgen executable.
   the existing checkpointed transfer after a receiver restart.
 - Android-to-Android and Android-to-Linux physical-device tests remain outstanding.
 
+
+## Background transfers
+
+`TransferService` is a started foreground service of type `dataSync`. It owns the
+native engine, the receiver socket and the mDNS advertisement. The activity only
+renders `TransferSession.state` and answers approval prompts.
+
+- A send or receive does not depend on the activity. A rotation, a home button
+  press or a locked screen does not cancel it.
+- A low-importance notification shows the active transfer. Its tap opens the app.
+  Android 13 and later need the `POST_NOTIFICATIONS` permission to show it; the
+  service still runs if the user denies it.
+- The service stops itself and removes the notification when no receiver and no
+  send are active.
+- Approval prompts still need the visible app. If the screen is locked, the
+  incoming prompt waits while the transfer stays idle. It is declined after two
+  minutes without an answer.
+- If Android kills the app process, the transfer stops. Work is not resumed
+  automatically; the existing resume checkpoints are used on the next attempt.
 
 ## Sending photos and videos in a batch
 

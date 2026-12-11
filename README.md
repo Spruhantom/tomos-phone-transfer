@@ -70,6 +70,7 @@ GitHub Actions validates the Rust workspace and builds the Android debug applica
 
 - Android-to-Android and Android-to-Linux physical-device acceptance testing remains outstanding.
 - Batches keep filenames only. Album or folder structure and original photo dates are not preserved, and received files are saved in one flat folder.
+- Android transfers continue in a foreground service, but an incoming file still needs an approval answer from the open app. The prompt is declined after two minutes.
 - Only files can be sent. Contacts, SMS, call history, settings and app data are not migrated yet.
 - The Linux client is currently a command-line interface; a graphical Linux front end is not yet implemented.
 - mDNS discovery is LAN-only; there is no internet discovery, NAT traversal or relay.

@@ -1,8 +1,6 @@
 package org.tomos.transfer
 
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.DialogInterface
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -22,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
@@ -30,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,30 +48,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.tomos.transfer.discovery.AndroidDiscovery
 import org.tomos.transfer.discovery.NearbyTransferDevice
-import org.tomos.transfer.engine.AndroidTransferEngine
-import org.tomos.transfer.engine.ApprovalHandler
-import org.tomos.transfer.engine.BatchReceiveResult
-import org.tomos.transfer.engine.PreparedReceiver
 import org.tomos.transfer.engine.PendingTransferStore
 import org.tomos.transfer.engine.TransferProgress
-import org.tomos.transfer.engine.TransferResult
 import org.tomos.transfer.pairing.PairingQrParser
 import org.tomos.transfer.pairing.NearbyInvitationMatcher
-import org.tomos.transfer.security.AndroidIdentityStore
-import org.tomos.transfer.security.AndroidTlsIdentityStore
+import org.tomos.transfer.service.ReceivedItem
+import org.tomos.transfer.service.TransferService
+import org.tomos.transfer.service.TransferSession
 import org.tomos.transfer.transfer.ReceivedFileActions
-import java.net.Inet4Address
-import java.net.NetworkInterface
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MAX_PICKED_FILES = 100
 
 private data class PickedFile(val uri: Uri, val name: String)
-
-private data class ReceivedFileItem(val path: String, val name: String)
 
 class MainActivity : ComponentActivity() {
     private var identityStatus by mutableStateOf("Preparing secure device identity…")
@@ -79,23 +67,21 @@ class MainActivity : ComponentActivity() {
     private var scannedDevice by mutableStateOf<String?>(null)
     private var scannedPayload by mutableStateOf<String?>(null)
     private val selectedFiles = mutableStateListOf<PickedFile>()
-    private val receivedFiles = mutableStateListOf<ReceivedFileItem>()
+    private val receivedFiles = mutableStateListOf<ReceivedItem>()
     private var activeFileLabel by mutableStateOf<String?>(null)
-    private var incomingIndex by mutableStateOf(0)
-    private var incomingTotal by mutableStateOf(0)
     private var receiverQr by mutableStateOf<Bitmap?>(null)
+    private var receiverQrPayload by mutableStateOf<String?>(null)
     private var receiverStatus by mutableStateOf("Not receiving")
     private var transferStatus by mutableStateOf("No transfer started")
     private var transferProgress by mutableStateOf<TransferProgress?>(null)
     private var isSending by mutableStateOf(false)
+    private var isReceiving by mutableStateOf(false)
     private lateinit var pendingTransferStore: PendingTransferStore
-    private var activeReceiver: PreparedReceiver? = null
     private val nearbyDevices = mutableStateListOf<NearbyTransferDevice>()
     private var selectedNearbyDevice by mutableStateOf<NearbyTransferDevice?>(null)
     private val activityScope = MainScope()
     private val receivedFileActions by lazy { ReceivedFileActions.forContext(this) }
     private var discovery: AndroidDiscovery? = null
-    private lateinit var transferEngine: AndroidTransferEngine
 
     private val qrScanner = registerForActivityResult(ScanContract()) { result ->
         val contents = result.contents ?: return@registerForActivityResult
@@ -157,38 +143,6 @@ class MainActivity : ComponentActivity() {
 
         pendingTransferStore = PendingTransferStore(applicationContext)
 
-        transferEngine = AndroidTransferEngine(
-            contentResolver = contentResolver,
-            identityStore = AndroidIdentityStore(applicationContext),
-            tlsIdentityStore = AndroidTlsIdentityStore(applicationContext),
-            filesDir = filesDir,
-            approval = object : ApprovalHandler {
-                override fun approvePeer(deviceId: String, publicKey: ByteArray): Boolean =
-                    requestApproval(
-                        "Trust incoming device?",
-                        "Device ID: $deviceId\n\nOnly approve if you expected this transfer and can verify the peer."
-                    )
-
-                override fun approveFile(fileName: String, sizeBytes: Long, sha256: String): Boolean {
-                    val position = if (incomingTotal > 1) " (file $incomingIndex of $incomingTotal)" else ""
-                    return requestApproval(
-                        "Accept incoming file$position?",
-                        "File: $fileName\nSize: ${sizeBytes.coerceAtLeast(0)} bytes\nSHA-256: $sha256"
-                    )
-                }
-            },
-            onProgress = { progress ->
-                runOnUiThread { transferProgress = progress }
-            },
-            onFileStarted = { started ->
-                runOnUiThread {
-                    incomingIndex = started.index
-                    incomingTotal = started.total
-                    activeFileLabel = "File ${started.index} of ${started.total}: ${started.fileName}"
-                }
-            }
-        )
-
         discovery = AndroidDiscovery(
             context = applicationContext,
             onDevice = { device ->
@@ -204,6 +158,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
+                val approvalPrompt by TransferSession.approvals.prompt.collectAsState()
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -239,11 +194,11 @@ class MainActivity : ComponentActivity() {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
                                             onClick = { startReceiver() },
-                                            enabled = activeReceiver == null
+                                            enabled = !isReceiving
                                         ) { Text("Create receive QR") }
                                         OutlinedButton(
                                             onClick = { stopReceiver() },
-                                            enabled = activeReceiver != null
+                                            enabled = isReceiving
                                         ) { Text("Stop receiver") }
                                     }
                                 }
@@ -391,89 +346,60 @@ class MainActivity : ComponentActivity() {
                         item { Spacer(Modifier.height(8.dp)) }
                     }
                 }
+                approvalPrompt?.let { question ->
+                    AlertDialog(
+                        onDismissRequest = { TransferSession.approvals.answer(question.id, false) },
+                        title = { Text(question.title) },
+                        text = { Text(question.message) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = { TransferSession.approvals.answer(question.id, true) }
+                            ) { Text("Approve") }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { TransferSession.approvals.answer(question.id, false) }
+                            ) { Text("Reject") }
+                        }
+                    )
+                }
             }
         }
 
         activityScope.launch {
-            runCatching { withContext(Dispatchers.IO) { transferEngine.restoreIdentity() } }
-                .onSuccess { identityStatus = "Secure device identity ready" }
-                .onFailure { error ->
-                    identityStatus = "Secure identity unavailable: ${error.message ?: "unknown error"}"
+            TransferSession.state.collect { state ->
+                identityStatus = state.identityStatus
+                receiverStatus = state.receiverStatus
+                transferStatus = state.transferStatus
+                transferProgress = state.progress
+                activeFileLabel = state.activeFile
+                isSending = state.isSending
+                isReceiving = state.isReceiving
+                receivedFiles.clear()
+                receivedFiles.addAll(state.receivedFiles)
+                val payload = state.pairingPayload
+                if (payload == null) {
+                    receiverQrPayload = null
+                    receiverQr = null
+                } else if (receiverQrPayload != payload) {
+                    receiverQrPayload = payload
+                    val bitmap = withContext(Dispatchers.Default) {
+                        runCatching {
+                            BarcodeEncoder().encodeBitmap(payload, BarcodeFormat.QR_CODE, 720, 720)
+                        }.getOrNull()
+                    }
+                    receiverQr = bitmap
                 }
+            }
         }
     }
 
     private fun startReceiver() {
-        if (activeReceiver != null) return
-        receiverStatus = "Preparing secure receiver…"
-        receivedFiles.clear()
-        activeFileLabel = null
-        transferProgress = null
-        transferStatus = "Waiting for an authenticated sender…"
-        activityScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val host = findAdvertisedIpv4Address()
-                    val receiver = transferEngine.createReceiver(host)
-                    val bitmap = BarcodeEncoder().encodeBitmap(
-                        receiver.pairingPayload,
-                        BarcodeFormat.QR_CODE,
-                        720,
-                        720
-                    )
-                    receiver to bitmap
-                }
-            }.onSuccess { (receiver, bitmap) ->
-                activeReceiver = receiver
-                receiverQr = bitmap
-                val advertised = runCatching {
-                    discovery?.startAdvertising(receiver.port.toInt(), PairingQrParser.parse(receiver.pairingPayload).deviceId)
-                    discovery?.start()
-                }.isSuccess
-                receiverStatus = if (advertised) {
-                    "Waiting for an authenticated sender on port ${receiver.port}; nearby discovery is active"
-                } else {
-                    "Waiting for an authenticated sender on port ${receiver.port}; QR pairing remains available"
-                }
-                activityScope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) { transferEngine.receiveBatch(receiver) }
-                    }.onSuccess { result ->
-                        receivedFiles.clear()
-                        result.files.forEach { file ->
-                            file.path?.let { path ->
-                                receivedFiles.add(ReceivedFileItem(path, file.fileName ?: path.substringAfterLast('/')))
-                            }
-                        }
-                        transferStatus = describeBatch("Received", result)
-                        receiverStatus = "Transfer completed"
-                    }.onFailure { error ->
-                        transferStatus = "Receive failed: ${error.message ?: "unknown error"}"
-                        receiverStatus = "Receiver stopped"
-                    }
-                    if (activeReceiver === receiver) {
-                        activeReceiver = null
-                        receiverQr = null
-                        discovery?.stopAdvertising()
-                        withContext(Dispatchers.IO) { receiver.close() }
-                    }
-                }
-            }.onFailure { error ->
-                receiverStatus = "Could not start receiver: ${error.message ?: "unknown error"}"
-            }
-        }
+        TransferService.startReceiver(this)
     }
 
     private fun stopReceiver() {
-        val receiver = activeReceiver ?: return
-        activeReceiver = null
-        receiverQr = null
-        discovery?.stopAdvertising()
-        receiverStatus = "Closing receiver…"
-        activityScope.launch(Dispatchers.IO) {
-            runCatching { receiver.close() }
-        }
-        receiverStatus = "Receiver closed. If a native receive call does not return, fully close the app before retrying."
+        TransferService.stopReceiver(this)
     }
 
     private fun sendSelectedFiles() {
@@ -485,31 +411,7 @@ class MainActivity : ComponentActivity() {
         val transferIds = picked.map { file ->
             pendingTransferStore.getOrCreate(peerDeviceId, file.uri.toString())
         }
-        isSending = true
-        transferStatus = "Preparing ${picked.size} file(s) and connecting securely…"
-        transferProgress = null
-        activeFileLabel = null
-        activityScope.launch {
-            try {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        transferEngine.sendFiles(invitation, picked.map { it.uri }, transferIds)
-                    }
-                }.onSuccess { result ->
-                    picked.forEachIndexed { index, file ->
-                        val id = transferIds[index].toString()
-                        if (result.sent.any { it.transferId == id }) {
-                            pendingTransferStore.complete(peerDeviceId, file.uri.toString())
-                        }
-                    }
-                    transferStatus = describeBatch("Sent", result)
-                }.onFailure { error ->
-                    transferStatus = "Send failed: ${error.message ?: "unknown error"}. Retry will reuse the same transfer IDs."
-                }
-            } finally {
-                isSending = false
-            }
-        }
+        TransferService.send(this, invitation, peerDeviceId, picked.map { it.uri }, transferIds)
     }
 
     private fun openReceivedFile(path: String) {
@@ -532,86 +434,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestApproval(title: String, message: String): Boolean {
-        if (isFinishing || isDestroyed) return false
-        val latch = CountDownLatch(1)
-        val approved = AtomicBoolean(false)
-        runOnUiThread {
-            if (isFinishing || isDestroyed) {
-                latch.countDown()
-            } else {
-                AlertDialog.Builder(this)
-                    .setTitle(title)
-                    .setMessage(message)
-                    .setPositiveButton("Approve") { _: DialogInterface, _: Int ->
-                        approved.set(true)
-                        latch.countDown()
-                    }
-                    .setNegativeButton("Reject") { _: DialogInterface, _: Int ->
-                        latch.countDown()
-                    }
-                    .setOnCancelListener { latch.countDown() }
-                    .show()
-            }
-        }
-        return try {
-            latch.await(2, TimeUnit.MINUTES) && approved.get()
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
-    }
-
-    private fun findAdvertisedIpv4Address(): String {
-        val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-        val address = interfaces.asSequence()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { Collections.list(it.inetAddresses).asSequence() }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
-        return address?.hostAddress
-            ?: throw IllegalStateException("No active Wi-Fi or LAN IPv4 address was found")
-    }
-
-    private fun describeResult(prefix: String, result: TransferResult): String =
-        "$prefix ${result.bytesTransferred} bytes" +
-            (result.peerDeviceId?.let { " with device $it" } ?: "") +
-            (result.sha256?.let { "\nSHA-256: $it" } ?: "") +
-            (result.path?.let { "\nSaved at: $it" } ?: "")
-
-    private fun describeBatch(prefix: String, result: BatchReceiveResult): String {
-        val totalBytes = result.files.sumOf { it.bytesTransferred }
-        val lines = mutableListOf(
-            "$prefix ${result.files.size} file(s), $totalBytes bytes" +
-                (result.peerDeviceId?.let { " from device $it" } ?: "")
-        )
-        result.files.forEach { file ->
-            file.path?.let { lines.add("Saved: ${file.fileName ?: it}") }
-        }
-        result.rejected.forEach { rejected ->
-            lines.add("Declined: ${rejected.fileName} (${rejected.reason})")
-        }
-        return lines.joinToString("\n")
-    }
-
-    private fun describeBatch(prefix: String, result: org.tomos.transfer.engine.BatchSendResult): String {
-        val totalBytes = result.sent.sumOf { it.bytesSent }
-        val lines = mutableListOf("$prefix ${result.sent.size} file(s), $totalBytes bytes")
-        result.rejected.forEach { rejected ->
-            lines.add("Declined by peer: ${rejected.fileName} (${rejected.reason})")
-        }
-        return lines.joinToString("\n")
-    }
-
     override fun onDestroy() {
         discovery?.close()
         discovery = null
-        val receiver = activeReceiver
-        activeReceiver = null
-        Thread {
-            runCatching { receiver?.close() }
-            runCatching { transferEngine.close() }
-        }.start()
         activityScope.cancel()
         super.onDestroy()
     }
