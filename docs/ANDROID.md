@@ -36,6 +36,8 @@ The current UniFFI surface provides:
 - Receiver creation that binds the socket before returning the corresponding QR.
 - A one-shot resumable receive operation with explicit peer/file approval and
   progress callbacks.
+- Batch receive and batch send over one authenticated session, with per-file
+  approval, per-file resume and per-file outcome reporting.
 - Authenticated file sending with a caller-supplied stable transfer UUID.
 
 The receiving API consumes each QR token once. After an interrupted session,
@@ -46,7 +48,9 @@ directory; the sender retries using the same transfer UUID.
 
 - QR scanner reads TomOS Transfer pairing invitations.
 - Android NSD browses for _tomos-transfer._tcp devices on the local network.
-- The system document picker selects files without broad storage permissions.
+- The system photo picker selects photos and videos without storage
+  permissions; more than one item can be selected per transfer.
+- The system document picker selects other files; it also accepts several files.
 - Nearby discovery entries remain untrusted hints until the Rust handshake
   authenticates the peer.
 
@@ -77,6 +81,23 @@ generates Kotlin bindings using the workspace-local UniFFI bindgen executable.
   the existing checkpointed transfer after a receiver restart.
 - Android-to-Android and Android-to-Linux physical-device tests remain outstanding.
 
+
+## Sending photos and videos in a batch
+
+The **Choose photos and videos** button opens the Android photo picker. It needs
+no storage permission and returns photos, videos or both. **Choose files** opens
+the document picker for any other file type. Up to 100 files can be queued.
+
+The app copies the selected items into private staging, then sends them over one
+authenticated session, so one QR code covers the whole batch. Each file keeps its
+own transfer UUID, so a retry resumes each unfinished file.
+
+Every incoming file needs its own approval. A declined file is reported to the
+sender and does not stop the batch. Completed files appear in the transfer status
+card with **Open** and **Share** buttons.
+
+Limits: folder structure, album names and original modification times are not
+kept. Files are saved flat in the app-private `received` directory.
 
 ## Received file access
 

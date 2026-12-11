@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import org.tomos.transfer.discovery.AndroidDiscovery
 import org.tomos.transfer.discovery.NearbyTransferDevice
 import org.tomos.transfer.engine.AndroidTransferEngine
 import org.tomos.transfer.engine.ApprovalHandler
+import org.tomos.transfer.engine.BatchReceiveResult
 import org.tomos.transfer.engine.PreparedReceiver
 import org.tomos.transfer.engine.PendingTransferStore
 import org.tomos.transfer.engine.TransferProgress
@@ -65,18 +67,26 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+private const val MAX_PICKED_FILES = 100
+
+private data class PickedFile(val uri: Uri, val name: String)
+
+private data class ReceivedFileItem(val path: String, val name: String)
+
 class MainActivity : ComponentActivity() {
     private var identityStatus by mutableStateOf("Preparing secure device identity…")
     private var pairingStatus by mutableStateOf("Scan another device's QR code, or create a receiver QR code.")
     private var scannedDevice by mutableStateOf<String?>(null)
     private var scannedPayload by mutableStateOf<String?>(null)
-    private var selectedFile by mutableStateOf<Uri?>(null)
-    private var selectedFileName by mutableStateOf<String?>(null)
+    private val selectedFiles = mutableStateListOf<PickedFile>()
+    private val receivedFiles = mutableStateListOf<ReceivedFileItem>()
+    private var activeFileLabel by mutableStateOf<String?>(null)
+    private var incomingIndex by mutableStateOf(0)
+    private var incomingTotal by mutableStateOf(0)
     private var receiverQr by mutableStateOf<Bitmap?>(null)
     private var receiverStatus by mutableStateOf("Not receiving")
     private var transferStatus by mutableStateOf("No transfer started")
     private var transferProgress by mutableStateOf<TransferProgress?>(null)
-    private var receivedFile by mutableStateOf<String?>(null)
     private var isSending by mutableStateOf(false)
     private lateinit var pendingTransferStore: PendingTransferStore
     private var activeReceiver: PreparedReceiver? = null
@@ -111,19 +121,36 @@ class MainActivity : ComponentActivity() {
             }
     }
 
-    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            selectedFile = uri
-            selectedFileName = contentResolver.query(
-                uri,
-                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                ?: uri.lastPathSegment
+    // The system photo picker needs no storage permission and returns photos and videos.
+    private val photoPicker = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED_FILES)
+    ) { uris -> addPickedFiles(uris) }
+
+    private val documentPicker = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> addPickedFiles(uris) }
+
+    private fun addPickedFiles(uris: List<Uri>) {
+        val added = uris.take(MAX_PICKED_FILES - selectedFiles.size).map { uri ->
+            PickedFile(uri, displayName(uri))
+        }
+        selectedFiles.addAll(added)
+        transferStatus = when {
+            selectedFiles.isEmpty() -> "No transfer started"
+            else -> "${selectedFiles.size} file(s) selected"
         }
     }
+
+    private fun displayName(uri: Uri): String =
+        contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            ?: uri.lastPathSegment
+            ?: "transfer-file"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -142,14 +169,23 @@ class MainActivity : ComponentActivity() {
                         "Device ID: $deviceId\n\nOnly approve if you expected this transfer and can verify the peer."
                     )
 
-                override fun approveFile(fileName: String, sizeBytes: Long, sha256: String): Boolean =
-                    requestApproval(
-                        "Accept incoming file?",
+                override fun approveFile(fileName: String, sizeBytes: Long, sha256: String): Boolean {
+                    val position = if (incomingTotal > 1) " (file $incomingIndex of $incomingTotal)" else ""
+                    return requestApproval(
+                        "Accept incoming file$position?",
                         "File: $fileName\nSize: ${sizeBytes.coerceAtLeast(0)} bytes\nSHA-256: $sha256"
                     )
+                }
             },
             onProgress = { progress ->
                 runOnUiThread { transferProgress = progress }
+            },
+            onFileStarted = { started ->
+                runOnUiThread {
+                    incomingIndex = started.index
+                    incomingTotal = started.total
+                    activeFileLabel = "File ${started.index} of ${started.total}: ${started.fileName}"
+                }
             }
         )
 
@@ -216,7 +252,7 @@ class MainActivity : ComponentActivity() {
                         item {
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Send a file", style = MaterialTheme.typography.titleMedium)
+                                    Text("Send photos, videos and files", style = MaterialTheme.typography.titleMedium)
                                     Text(pairingStatus, style = MaterialTheme.typography.bodyMedium)
                                     scannedDevice?.let { Text("Paired device ID: $it", style = MaterialTheme.typography.labelSmall) }
                                     Button(onClick = {
@@ -230,16 +266,54 @@ class MainActivity : ComponentActivity() {
                                     }, modifier = Modifier.fillMaxWidth()) {
                                         Text(if (selectedNearbyDevice == null) "Scan receiver QR code" else "Verify selected device QR")
                                     }
-                                    Text(selectedFileName ?: "No file selected")
+                                    if (selectedFiles.isEmpty()) {
+                                        Text("No files selected")
+                                    } else {
+                                        Text("${selectedFiles.size} file(s) selected")
+                                        selectedFiles.take(5).forEach { picked ->
+                                            Text(picked.name, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        if (selectedFiles.size > 5) {
+                                            Text("…and ${selectedFiles.size - 5} more", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
                                     OutlinedButton(
-                                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                                        onClick = {
+                                            photoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                            )
+                                        },
+                                        enabled = selectedFiles.size < MAX_PICKED_FILES,
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Choose file") }
+                                    ) { Text("Choose photos and videos") }
+                                    OutlinedButton(
+                                        onClick = { documentPicker.launch(arrayOf("*/*")) },
+                                        enabled = selectedFiles.size < MAX_PICKED_FILES,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Choose files") }
+                                    if (selectedFiles.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = {
+                                                selectedFiles.clear()
+                                                transferStatus = "No transfer started"
+                                            },
+                                            enabled = !isSending
+                                        ) { Text("Clear selection") }
+                                    }
                                     Button(
-                                        onClick = { sendSelectedFile() },
-                                        enabled = scannedPayload != null && selectedFile != null && !isSending,
+                                        onClick = { sendSelectedFiles() },
+                                        enabled = scannedPayload != null && selectedFiles.isNotEmpty() && !isSending,
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { Text(if (isSending) "Sending…" else if (transferStatus.startsWith("Send failed:")) "Retry transfer" else "Send securely") }
+                                    ) {
+                                        Text(
+                                            when {
+                                                isSending -> "Sending…"
+                                                transferStatus.startsWith("Send failed:") -> "Retry transfer"
+                                                selectedFiles.size > 1 -> "Send ${selectedFiles.size} files securely"
+                                                else -> "Send securely"
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -248,6 +322,9 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Transfer status", style = MaterialTheme.typography.titleMedium)
                                     Text(transferStatus)
+                                    activeFileLabel?.let { label ->
+                                        Text(label, style = MaterialTheme.typography.bodySmall)
+                                    }
                                     transferProgress?.let { progress ->
                                         LinearProgressIndicator(
                                             progress = { progress.fraction },
@@ -256,10 +333,13 @@ class MainActivity : ComponentActivity() {
                                         Text("${progress.bytesTransferred} / ${progress.totalBytes} bytes · ${progress.bytesPerSecond} B/s",
                                             style = MaterialTheme.typography.bodySmall)
                                     }
-                                    receivedFile?.let { path ->
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(onClick = { openReceivedFile(path) }) { Text("Open file") }
-                                            OutlinedButton(onClick = { shareReceivedFile(path) }) { Text("Share file") }
+                                    receivedFiles.forEach { item ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(item.name, style = MaterialTheme.typography.bodyMedium)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(onClick = { openReceivedFile(item.path) }) { Text("Open") }
+                                                OutlinedButton(onClick = { shareReceivedFile(item.path) }) { Text("Share") }
+                                            }
                                         }
                                     }
                                 }
@@ -326,7 +406,8 @@ class MainActivity : ComponentActivity() {
     private fun startReceiver() {
         if (activeReceiver != null) return
         receiverStatus = "Preparing secure receiver…"
-        receivedFile = null
+        receivedFiles.clear()
+        activeFileLabel = null
         transferProgress = null
         transferStatus = "Waiting for an authenticated sender…"
         activityScope.launch {
@@ -350,16 +431,21 @@ class MainActivity : ComponentActivity() {
                     discovery?.start()
                 }.isSuccess
                 receiverStatus = if (advertised) {
-                    "Waiting for one authenticated incoming transfer on port ${receiver.port}; nearby discovery is active"
+                    "Waiting for an authenticated sender on port ${receiver.port}; nearby discovery is active"
                 } else {
-                    "Waiting for one authenticated incoming transfer on port ${receiver.port}; QR pairing remains available"
+                    "Waiting for an authenticated sender on port ${receiver.port}; QR pairing remains available"
                 }
                 activityScope.launch {
                     runCatching {
-                        withContext(Dispatchers.IO) { transferEngine.receiveOnce(receiver) }
+                        withContext(Dispatchers.IO) { transferEngine.receiveBatch(receiver) }
                     }.onSuccess { result ->
-                        receivedFile = result.path
-                        transferStatus = describeResult("Received", result)
+                        receivedFiles.clear()
+                        result.files.forEach { file ->
+                            file.path?.let { path ->
+                                receivedFiles.add(ReceivedFileItem(path, file.fileName ?: path.substringAfterLast('/')))
+                            }
+                        }
+                        transferStatus = describeBatch("Received", result)
                         receiverStatus = "Transfer completed"
                     }.onFailure { error ->
                         transferStatus = "Receive failed: ${error.message ?: "unknown error"}"
@@ -390,26 +476,35 @@ class MainActivity : ComponentActivity() {
         receiverStatus = "Receiver closed. If a native receive call does not return, fully close the app before retrying."
     }
 
-    private fun sendSelectedFile() {
+    private fun sendSelectedFiles() {
         if (isSending) return
         val invitation = scannedPayload ?: return
         val peerDeviceId = scannedDevice ?: return
-        val uri = selectedFile ?: return
-        val transferId = pendingTransferStore.getOrCreate(peerDeviceId, uri.toString())
+        val picked = selectedFiles.toList()
+        if (picked.isEmpty()) return
+        val transferIds = picked.map { file ->
+            pendingTransferStore.getOrCreate(peerDeviceId, file.uri.toString())
+        }
         isSending = true
-        transferStatus = "Preparing file and connecting securely…"
+        transferStatus = "Preparing ${picked.size} file(s) and connecting securely…"
         transferProgress = null
+        activeFileLabel = null
         activityScope.launch {
             try {
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        transferEngine.sendFile(invitation, uri, transferId)
+                        transferEngine.sendFiles(invitation, picked.map { it.uri }, transferIds)
                     }
                 }.onSuccess { result ->
-                    pendingTransferStore.complete(peerDeviceId, uri.toString())
-                    transferStatus = describeResult("Sent", result)
+                    picked.forEachIndexed { index, file ->
+                        val id = transferIds[index].toString()
+                        if (result.sent.any { it.transferId == id }) {
+                            pendingTransferStore.complete(peerDeviceId, file.uri.toString())
+                        }
+                    }
+                    transferStatus = describeBatch("Sent", result)
                 }.onFailure { error ->
-                    transferStatus = "Send failed: ${error.message ?: "unknown error"}. Retry will reuse the same transfer ID."
+                    transferStatus = "Send failed: ${error.message ?: "unknown error"}. Retry will reuse the same transfer IDs."
                 }
             } finally {
                 isSending = false
@@ -483,6 +578,30 @@ class MainActivity : ComponentActivity() {
             (result.peerDeviceId?.let { " with device $it" } ?: "") +
             (result.sha256?.let { "\nSHA-256: $it" } ?: "") +
             (result.path?.let { "\nSaved at: $it" } ?: "")
+
+    private fun describeBatch(prefix: String, result: BatchReceiveResult): String {
+        val totalBytes = result.files.sumOf { it.bytesTransferred }
+        val lines = mutableListOf(
+            "$prefix ${result.files.size} file(s), $totalBytes bytes" +
+                (result.peerDeviceId?.let { " from device $it" } ?: "")
+        )
+        result.files.forEach { file ->
+            file.path?.let { lines.add("Saved: ${file.fileName ?: it}") }
+        }
+        result.rejected.forEach { rejected ->
+            lines.add("Declined: ${rejected.fileName} (${rejected.reason})")
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun describeBatch(prefix: String, result: org.tomos.transfer.engine.BatchSendResult): String {
+        val totalBytes = result.sent.sumOf { it.bytesSent }
+        val lines = mutableListOf("$prefix ${result.sent.size} file(s), $totalBytes bytes")
+        result.rejected.forEach { rejected ->
+            lines.add("Declined by peer: ${rejected.fileName} (${rejected.reason})")
+        }
+        return lines.joinToString("\n")
+    }
 
     override fun onDestroy() {
         discovery?.close()

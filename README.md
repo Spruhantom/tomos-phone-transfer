@@ -25,7 +25,8 @@ Implemented across the Android foundation and native-engine integration phases:
 - Encrypted identity record in app-private, no-backup storage.
 - QR scanning and local validation of pairing invitation envelopes, including certificate fingerprint.
 - Android NSD browsing for nearby `_tomos-transfer._tcp` devices.
-- System document picker for selecting files.
+- System photo picker for photos and videos, plus document picker for other files.
+- Batch sending: several selected files travel over one authenticated session, each with its own approval and resume checkpoint.
 - Android Gradle build workflow.
 
 The Android app now connects to the shared Rust engine for authenticated send and receive operations, receiver QR generation, peer/file approval, progress reporting, and resumable receiving. Nearby discovery can be bound to a scanned QR invitation; discovery metadata alone never authorises a transfer.
@@ -68,6 +69,8 @@ GitHub Actions validates the Rust workspace and builds the Android debug applica
 ## Current limitations
 
 - Android-to-Android and Android-to-Linux physical-device acceptance testing remains outstanding.
+- Batches keep filenames only. Album or folder structure and original photo dates are not preserved, and received files are saved in one flat folder.
+- Only files can be sent. Contacts, SMS, call history, settings and app data are not migrated yet.
 - The Linux client is currently a command-line interface; a graphical Linux front end is not yet implemented.
 - mDNS discovery is LAN-only; there is no internet discovery, NAT traversal or relay.
 - USB transport is not implemented.
