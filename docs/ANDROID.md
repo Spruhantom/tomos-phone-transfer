@@ -78,6 +78,15 @@ generates Kotlin bindings using the workspace-local UniFFI bindgen executable.
 - Android-to-Android and Android-to-Linux physical-device tests remain outstanding.
 
 
+## Received file access
+
+A completed file stays in the app-private `received` directory. The **Open file**
+and **Share file** buttons create a short-lived read-only content URI through a
+non-exported `FileProvider` (`<applicationId>.files`). Only `received/` is
+exposed; transfer state, resume checkpoints and outgoing staging files stay
+private. No broad storage permission is required.
+
+
 ## Outgoing retry identity
 
 The Android app stores one pending outgoing attempt in app-private preferences. Its lookup key is a SHA-256 digest of the stable peer device ID and selected content URI; the raw QR payload and its single-use token are not stored. If a send is interrupted, tapping **Retry transfer** reuses the same transfer UUID. If the receiver restarted, scan its newly generated QR code first; as long as it is the same device and the same source URI is selected, the sender resumes with the original transfer ID. A successful send clears the pending attempt. Selecting another peer or file creates a new ID.

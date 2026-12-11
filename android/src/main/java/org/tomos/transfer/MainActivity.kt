@@ -1,7 +1,9 @@
 package org.tomos.transfer
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.DialogInterface
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -55,6 +57,7 @@ import org.tomos.transfer.pairing.PairingQrParser
 import org.tomos.transfer.pairing.NearbyInvitationMatcher
 import org.tomos.transfer.security.AndroidIdentityStore
 import org.tomos.transfer.security.AndroidTlsIdentityStore
+import org.tomos.transfer.transfer.ReceivedFileActions
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
@@ -73,6 +76,7 @@ class MainActivity : ComponentActivity() {
     private var receiverStatus by mutableStateOf("Not receiving")
     private var transferStatus by mutableStateOf("No transfer started")
     private var transferProgress by mutableStateOf<TransferProgress?>(null)
+    private var receivedFile by mutableStateOf<String?>(null)
     private var isSending by mutableStateOf(false)
     private lateinit var pendingTransferStore: PendingTransferStore
     private var activeReceiver: PreparedReceiver? = null
@@ -251,6 +255,12 @@ class MainActivity : ComponentActivity() {
                                         Text("${progress.bytesTransferred} / ${progress.totalBytes} bytes · ${progress.bytesPerSecond} B/s",
                                             style = MaterialTheme.typography.bodySmall)
                                     }
+                                    receivedFile?.let { path ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = { openReceivedFile(path) }) { Text("Open file") }
+                                            OutlinedButton(onClick = { shareReceivedFile(path) }) { Text("Share file") }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -315,6 +325,9 @@ class MainActivity : ComponentActivity() {
     private fun startReceiver() {
         if (activeReceiver != null) return
         receiverStatus = "Preparing secure receiver…"
+        receivedFile = null
+        transferProgress = null
+        transferStatus = "Waiting for an authenticated sender…"
         activityScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -344,6 +357,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         withContext(Dispatchers.IO) { transferEngine.receiveOnce(receiver) }
                     }.onSuccess { result ->
+                        receivedFile = result.path
                         transferStatus = describeResult("Received", result)
                         receiverStatus = "Transfer completed"
                     }.onFailure { error ->
@@ -399,6 +413,26 @@ class MainActivity : ComponentActivity() {
             } finally {
                 isSending = false
             }
+        }
+    }
+
+    private fun openReceivedFile(path: String) {
+        runCatching { startActivity(ReceivedFileActions.openIntent(this, path)) }
+            .onFailure { error ->
+                transferStatus = if (error is ActivityNotFoundException) {
+                    "No app can open this file type. Use Share file instead."
+                } else {
+                    "Could not open the received file: ${error.message ?: "unknown error"}"
+                }
+            }
+    }
+
+    private fun shareReceivedFile(path: String) {
+        runCatching {
+            val share = Intent.createChooser(ReceivedFileActions.shareIntent(this, path), "Share received file")
+            startActivity(share)
+        }.onFailure { error ->
+            transferStatus = "Could not share the received file: ${error.message ?: "unknown error"}"
         }
     }
 

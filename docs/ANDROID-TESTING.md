@@ -87,3 +87,14 @@ Discovery metadata is an untrusted hint, not an authentication factor. The scann
 7. Close and reopen the Android app between the interruption and retry; the pending transfer ID must remain available in app-private preferences.
 
 The retry store persists only a digest of the peer device ID and source URI plus the transfer UUID. It must not persist the QR payload or single-use pairing token.
+
+
+## Received file access
+
+1. Complete a receive on the test device.
+2. Tap **Open file** and confirm the file opens in a suitable viewer.
+3. Tap **Share file** and confirm a read-only URI is shared with the chosen app.
+4. Confirm no other app can browse the received directory and that the app requests
+   no broad storage permission.
+5. Complete a new receive and confirm the previously received file is no longer
+   offered for open or share.
