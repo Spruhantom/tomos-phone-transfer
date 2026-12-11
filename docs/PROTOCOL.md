@@ -25,6 +25,17 @@ TLS certificate pinning authenticates the TLS endpoint. The signed challenge exc
 6. Receiver verifies the complete byte count and SHA-256 before publishing the destination file.
 7. Receiver sends a completion message containing the verified digest.
 
+## Batch sessions
+
+Several files can share one authenticated session:
+
+1. Sender sends `session_start` with the number of files it will offer.
+2. For each file the pair repeats the offer/accept/chunk/complete sequence above with a distinct transfer UUID.
+3. Receiver approves every file separately. A declined file is answered with `transfer_rejected` and the session continues with the next offer.
+4. Sender finishes with `session_complete`.
+
+Every file keeps its own resume manifest, so a retry after a disconnect resumes each unfinished file at its own offset. A file that is rejected or unsafe is never written.
+
 ## Interrupted transfer recovery
 
 The sender must reuse the original transfer UUID when retrying. The receiver loads the matching manifest, checks that the new offer has the same name, size and expected digest, truncates uncommitted tail bytes, verifies all committed chunk hashes, and returns its current offset and prefix digest. The sender verifies that prefix against its source before seeking to the offset and continuing.
